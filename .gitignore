@@ -1,6 +1,8 @@
 node_modules/
 .aiteam/
 .agents/
+__pycache__/
+*.pyc
 *.log
 .DS_Store
 .env
