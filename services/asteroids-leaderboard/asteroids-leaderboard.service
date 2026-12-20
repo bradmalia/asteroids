@@ -1,0 +1,18 @@
+[Unit]
+Description=Modern Asteroids Global Leaderboard API
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/asteroids-leaderboard
+Environment=HOST=127.0.0.1
+Environment=PORT=8790
+Environment=LEADERBOARD_DB=/home/ubuntu/asteroids-leaderboard/leaderboard.db
+ExecStart=/usr/bin/python3 /home/ubuntu/asteroids-leaderboard/server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

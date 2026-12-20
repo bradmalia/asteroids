@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+const LEADERBOARD_API_URL = '/asteroids/api/scores';
+
 class AudioManager {
     constructor() {
         try {
@@ -58,6 +60,7 @@ class AudioManager {
     }
 
     playShoot() {
+        if (!this.ctx) return;
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();
         osc.type = 'square';
@@ -72,6 +75,7 @@ class AudioManager {
     }
 
     playExplosion(size) {
+        if (!this.ctx) return;
         const bufferSize = this.ctx.sampleRate * 0.3;
         const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
         const data = buffer.getChannelData(0);
@@ -89,6 +93,7 @@ class AudioManager {
     }
 
     playDeath() {
+        if (!this.ctx) return;
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();
         osc.type = 'sawtooth';
@@ -729,6 +734,7 @@ class GameEngine {
             this.asteroidSpeedMult = 1.0;
             this.gameState = 'MENU'; 
             this.menuFocusIndex = 0;
+            this.isSubmittingScore = false;
             this.screenShake = 0;
             this.powerupTimer = 0;
             
@@ -765,7 +771,8 @@ class GameEngine {
             lbList: document.getElementById('lb-list'),
             closeLbBtn: document.getElementById('close-lb-btn'),
             hsInput: document.getElementById('high-score-input'),
-            initialsInput: document.getElementById('initials-input')
+            initialsInput: document.getElementById('initials-input'),
+            controlsHint: document.getElementById('controls-hint')
         };
 
         this.ui.startBtn.addEventListener('click', () => {
@@ -786,12 +793,11 @@ class GameEngine {
         }
         
         window.addEventListener('keydown', (e) => {
-            if (this.gameState === 'MENU' && e.code === 'Enter') {
-                if (this.ui.hsInput.style.display === 'block') {
-                    this.submitHighScore();
-                } else {
-                    this.startGame();
-                }
+            if (e.code !== 'Enter') return;
+            if (this.ui.hsInput.style.display === 'block') {
+                this.submitHighScore();
+            } else if (this.gameState === 'MENU') {
+                this.startGame();
             }
         });
     }
@@ -842,7 +848,7 @@ class GameEngine {
     }
 
     startGame() {
-        if (this.audio.ctx.state === 'suspended') {
+        if (this.audio.ctx && this.audio.ctx.state === 'suspended') {
             this.audio.ctx.resume();
         }
         this.audio.startMusic();
@@ -864,47 +870,113 @@ class GameEngine {
         this.ship.clearDrones();
     }
 
-    gameOver() {
-        this.gameState = 'GAMEOVER';
-        this.audio.playDeath();
-        this.ui.overlay.style.display = 'flex';
-        this.ui.hud.style.display = 'none';
-        this.ui.title.innerText = 'GAME OVER';
-        this.ui.message.innerText = 'Final Score: ' + this.score;
-        this.ui.startBtn.innerText = 'SUBMIT SCORE';
-        this.ui.hsInput.style.display = 'block';
-        this.ui.initialsInput.value = '';
-        this.ui.initialsInput.focus();
-    }
+    async submitHighScore() {
+        if (this.isSubmittingScore) return;
+        const initials = (this.ui.initialsInput.value || '')
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '')
+            .slice(0, 3) || '???';
+        const score = Math.max(0, Math.floor(this.score));
 
-    submitHighScore() {
-        const initials = this.ui.initialsInput.value.toUpperCase() || '???';
-        this.saveHighScore(initials, this.score);
-        this.ui.hsInput.style.display = 'none';
-        this.ui.title.innerText = 'MODERN ASTEROIDS';
-        this.ui.message.innerText = 'Press Start or Button A on Gamepad';
-        this.ui.startBtn.innerText = 'START GAME';
+        this.isSubmittingScore = true;
+        this.ui.startBtn.disabled = true;
+        this.ui.startBtn.innerText = 'SAVING...';
+
+        this.saveHighScore(initials, score);
+
+        try {
+            await fetch(LEADERBOARD_API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ initials, score })
+            });
+        } catch (err) {
+            console.warn('Global leaderboard submit failed, kept local copy:', err);
+        } finally {
+            this.ui.startBtn.disabled = false;
+            this.isSubmittingScore = false;
+            this.gameState = 'MENU';
+            this.ui.hsInput.style.display = 'none';
+            this.ui.title.innerText = 'MODERN ASTEROIDS';
+            this.ui.message.innerText = 'Press Start or Button A on Gamepad';
+            this.ui.startBtn.innerText = 'START GAME';
+            if (this.ui.controlsHint) this.ui.controlsHint.style.display = '';
+        }
     }
 
     saveHighScore(initials, score) {
         const scores = this.loadHighScores();
         scores.push({ initials: initials, score: score, date: new Date().toLocaleDateString() });
         scores.sort((a, b) => b.score - a.score);
-        const topScores = scores.slice(0, 5);
+        const topScores = scores.slice(0, 10);
         localStorage.setItem('asteroids_highscores', JSON.stringify(topScores));
     }
 
     loadHighScores() {
-        const data = localStorage.getItem('asteroids_highscores');
-        return data ? JSON.parse(data) : [];
+        try {
+            const data = localStorage.getItem('asteroids_highscores');
+            return data ? JSON.parse(data) : [];
+        } catch {
+            return [];
+        }
     }
 
-    showLeaderboard() {
-        const scores = this.loadHighScores();
-        this.ui.lbList.innerHTML = scores.length > 0 
-            ? scores.map((s, i) => `<div>${i+1}. ${s.initials}: ${s.score} - ${s.date}</div>`).join('')
-            : 'No records yet!';
+    async fetchGlobalHighScores(limit = 10) {
+        try {
+            const res = await fetch(`${LEADERBOARD_API_URL}?limit=${encodeURIComponent(limit)}`, {
+                cache: 'no-store'
+            });
+            if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`);
+            }
+            const data = await res.json();
+            if (!Array.isArray(data.scores)) {
+                throw new Error('Malformed leaderboard response');
+            }
+            return { scores: data.scores, isGlobal: true };
+        } catch (err) {
+            console.warn('Global leaderboard fetch failed, falling back to localStorage:', err);
+            return { scores: this.loadHighScores(), isGlobal: false };
+        }
+    }
+
+    async showLeaderboard() {
         this.ui.lbOverlay.style.display = 'flex';
+        this.ui.lbList.textContent = 'Loading global scores...';
+
+        const { scores, isGlobal } = await this.fetchGlobalHighScores(10);
+        this.ui.lbList.innerHTML = '';
+
+        if (scores.length > 0) {
+            scores.forEach((s, i) => {
+                const row = document.createElement('div');
+                row.className = 'lb-row';
+
+                const left = document.createElement('span');
+                left.className = 'lb-pilot';
+                left.textContent = `${i + 1}. ${s.initials || '???'}`;
+
+                const right = document.createElement('span');
+                right.className = 'lb-score';
+                const formattedScore = Number(s.score || 0).toLocaleString();
+                right.textContent = s.date ? `${formattedScore} (${s.date})` : formattedScore;
+
+                row.appendChild(left);
+                row.appendChild(right);
+                this.ui.lbList.appendChild(row);
+            });
+        } else {
+            const empty = document.createElement('div');
+            empty.textContent = 'No records yet!';
+            this.ui.lbList.appendChild(empty);
+        }
+
+        if (!isGlobal) {
+            const note = document.createElement('div');
+            note.className = 'lb-note';
+            note.textContent = 'Offline mode — showing local scores';
+            this.ui.lbList.appendChild(note);
+        }
     }
 
     hideLeaderboard() {
@@ -934,11 +1006,13 @@ class GameEngine {
         this.ui.title.innerText = 'READY?';
         this.ui.startBtn.style.display = 'none';
         this.ui.lbBtn.style.display = 'none';
+        if (this.ui.controlsHint) this.ui.controlsHint.style.display = 'none';
         
         setTimeout(() => {
             this.ui.overlay.style.display = 'none';
             this.ui.startBtn.style.display = 'block';
             this.ui.lbBtn.style.display = 'block';
+            if (this.ui.controlsHint) this.ui.controlsHint.style.display = '';
         }, 2000);
     }
 
@@ -1371,6 +1445,7 @@ class GameEngine {
         this.ui.message.innerText = 'Final Score: ' + this.score;
         this.ui.startBtn.innerText = 'SUBMIT SCORE';
         this.ui.hsInput.style.display = 'block';
+        if (this.ui.controlsHint) this.ui.controlsHint.style.display = 'none';
         this.ui.initialsInput.value = '';
         this.ui.initialsInput.focus();
     }

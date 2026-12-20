@@ -1,0 +1,128 @@
+name: CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DEPLOY_PATH: /var/www/html/asteroids
+  SERVICE_PATH: /home/ubuntu/asteroids-leaderboard
+  PUBLIC_BASE_URL: https://www.maliaplace.com
+
+jobs:
+  test:
+    name: Smoke tests (API + Playwright)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browser and system deps
+        run: npx playwright install --with-deps chromium
+
+      - name: Run CI smoke tests
+        run: npm test
+
+  deploy:
+    name: Deploy to maliaplace.com/asteroids
+    needs: test
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    concurrency:
+      group: production-deploy-asteroids
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate deployment secrets
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::error::Missing one or more required secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY"
+            exit 1
+          fi
+
+      - name: Configure SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+      - name: Deploy static game files
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          ssh -i ~/.ssh/id_ed25519 "$DEPLOY_USER@$DEPLOY_HOST" \
+            "mkdir -p '$DEPLOY_PATH' '$SERVICE_PATH'"
+          rsync -avz --checksum -e "ssh -i ~/.ssh/id_ed25519" \
+            index.html game.js style.css \
+            "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
+
+      - name: Deploy leaderboard API server (preserve live SQLite DB)
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          CHANGED="$(rsync -avz --checksum --itemize-changes -e "ssh -i ~/.ssh/id_ed25519" \
+            services/asteroids-leaderboard/server.py \
+            "$DEPLOY_USER@$DEPLOY_HOST:$SERVICE_PATH/server.py")"
+          echo "$CHANGED"
+          if printf '%s\n' "$CHANGED" | grep -q 'server\.py$'; then
+            echo "server.py updated — restarting asteroids-leaderboard service..."
+            ssh -i ~/.ssh/id_ed25519 "$DEPLOY_USER@$DEPLOY_HOST" \
+              "sudo systemctl restart asteroids-leaderboard && sudo systemctl is-active --quiet asteroids-leaderboard"
+          else
+            echo "server.py unchanged — skipping service restart."
+          fi
+
+      - name: Health check modern asteroids game
+        run: |
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-delay 3 --retry-connrefused \
+            "$PUBLIC_BASE_URL/asteroids/" | grep -q "MODERN ASTEROIDS"
+
+      - name: Health check modern asteroids bundle
+        run: |
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-delay 3 --retry-connrefused \
+            "$PUBLIC_BASE_URL/asteroids/game.js" | grep -q "LEADERBOARD_API_URL"
+
+      - name: Health check leaderboard API health endpoint
+        run: |
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-delay 3 --retry-connrefused \
+            "$PUBLIC_BASE_URL/asteroids/api/health" | grep -q '"ok": true'
+
+      - name: Health check leaderboard API scores endpoint
+        run: |
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-delay 3 --retry-connrefused \
+            "$PUBLIC_BASE_URL/asteroids/api/scores" | grep -q '"scores"'
