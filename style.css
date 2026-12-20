@@ -6,6 +6,11 @@ body, html {
     overflow: hidden;
     background-color: #000;
     font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    touch-action: none;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
 }
 
 #game-canvas {
@@ -93,4 +98,43 @@ button:hover {
 
 button:active {
     transform: scale(0.95);
+}
+
+/* Gamepad D-pad focus highlight for menu navigation */
+button.gamepad-focus {
+    background: rgba(0, 255, 255, 0.35);
+    box-shadow: 0 0 25px rgba(0, 255, 255, 0.8);
+    transform: scale(1.08);
+}
+
+/* Mobile / tablet: scale down text and enlarge touch targets */
+@media (max-width: 900px) {
+    #title {
+        font-size: 40px;
+        letter-spacing: 5px;
+    }
+    #message {
+        font-size: 16px;
+    }
+    #hud {
+        font-size: 16px;
+        padding: 0 15px;
+    }
+    .menu-btns {
+        flex-direction: column;
+        align-items: center;
+    }
+    button {
+        padding: 16px 36px;
+        font-size: 18px;
+        min-height: 56px;
+    }
+}
+
+/* Coarse pointers (touch): bigger tap targets */
+@media (pointer: coarse) {
+    button {
+        min-height: 56px;
+        min-width: 120px;
+    }
 }
