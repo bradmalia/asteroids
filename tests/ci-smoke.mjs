@@ -67,6 +67,10 @@ async function run() {
     let webServer = null;
     let browser = null;
 
+    const pageErrors = [];
+    const consoleDiagnostics = [];
+    const failedRequests = [];
+
     try {
         console.log('[2/5] Starting local leaderboard API server...');
         apiProc = spawn('python3', [path.join(ROOT_DIR, 'services/asteroids-leaderboard/server.py')], {
@@ -190,20 +194,30 @@ async function run() {
                 '--use-gl=angle',
                 '--use-angle=swiftshader',
                 '--enable-webgl',
+                '--enable-unsafe-swiftshader',
                 '--ignore-gpu-blocklist',
             ],
         });
 
         const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-        const pageErrors = [];
         page.on('pageerror', (err) => pageErrors.push(err.message));
+        page.on('console', (msg) => {
+            const type = msg.type();
+            if (type === 'error' || type === 'warning') {
+                consoleDiagnostics.push(`[${type}] ${msg.text()}`);
+            }
+        });
+        page.on('requestfailed', (req) => {
+            const reason = req.failure()?.errorText || 'unknown error';
+            failedRequests.push(`${req.method()} ${req.url()} (${reason})`);
+        });
 
         await page.goto(`${baseUrl}/asteroids/`, { waitUntil: 'domcontentloaded' });
 
         await page.waitForFunction(() => {
             const el = document.getElementById('version-tag');
             return el && el.textContent && el.textContent.trim() !== 'v0.0.0';
-        }, { timeout: 15000 });
+        }, undefined, { timeout: 30000 });
 
         const title = await page.title();
         assert.equal(title, 'Modern Asteroids 3D');
@@ -214,7 +228,7 @@ async function run() {
         await page.waitForFunction(() => {
             const el = document.getElementById('lb-list');
             return el && el.textContent.includes('ACE') && el.textContent.includes('12,345');
-        }, { timeout: 10000 });
+        }, undefined, { timeout: 10000 });
 
         const offlineNoteCount = await page.locator('.lb-note').count();
         assert.equal(offlineNoteCount, 0, 'Leaderboard should load from API without offline fallback');
@@ -238,6 +252,17 @@ async function run() {
         assert.deepEqual(pageErrors, [], `Unexpected pageerror(s): ${pageErrors.join('; ')}`);
 
         console.log('CI smoke test PASSED.');
+    } catch (err) {
+        if (pageErrors.length > 0) {
+            console.error('Browser pageerror(s):\n  - ' + pageErrors.join('\n  - '));
+        }
+        if (consoleDiagnostics.length > 0) {
+            console.error('Browser console warnings/errors:\n  - ' + consoleDiagnostics.join('\n  - '));
+        }
+        if (failedRequests.length > 0) {
+            console.error('Failed network request(s):\n  - ' + failedRequests.join('\n  - '));
+        }
+        throw err;
     } finally {
         if (browser) await browser.close();
         if (webServer) await new Promise((resolve) => webServer.close(resolve));
